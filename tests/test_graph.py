@@ -326,6 +326,32 @@ def test_blocks_do_not_run_past_the_evening() -> None:
     assert _minutes(last.start_time) + last.duration_min <= service._DAY_END_MIN
 
 
+def test_the_worst_case_day_never_wraps_past_midnight() -> None:
+    """최악의 하루를 통째로 고정한다 — 240분(상한)짜리 다섯 칸.
+
+    위 테스트가 "DAY_END를 넘지 않는다"는 성질을 보는 것과 달리, 여기서는 **배치 결과
+    전체**를 박아 둔다. 자정 넘김이 실제로 일어나지 않는다는 것을 숫자로 보여주는 자리다.
+
+    09:00 + (240+30)*n 으로 쌓이다가 네 번째 칸이 22:30 시작이 되면서 탈락한다.
+    그래서 가장 늦게 끝나는 블록이 22:00이고, 24:00을 넘는 start_time은 만들어지지 않는다
+    (`_minutes_to_time`이 24시를 받으면 ValueError로 죽는데, 가드가 그 앞에 있다).
+    """
+    draft = drafted(*[f"kakao-{i}" for i in range(1, 6)], duration_min=240)
+
+    blocks, dropped = service.to_blocks(draft, CANDIDATES, days=1)
+
+    assert [
+        (b.start_time, _minutes(b.start_time) + b.duration_min) for b in blocks
+    ] == [
+        (time(9, 0), 13 * 60),   # 09:00 ~ 13:00
+        (time(13, 30), 17 * 60 + 30),  # 13:30 ~ 17:30
+        (time(18, 0), 22 * 60),  # 18:00 ~ 22:00
+    ]
+    assert dropped == 2
+    # 자정을 넘는 블록은 하나도 없다
+    assert all(_minutes(b.start_time) + b.duration_min <= 24 * 60 for b in blocks)
+
+
 # ============================================================ 제목은 코드가 만든다
 
 
