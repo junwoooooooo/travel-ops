@@ -24,5 +24,11 @@ httpx==0.28.1
 # httpx2는 SDK 내부와 그 목킹(tests)에서만 보인다
 openai==3.14.1
 
+# 세션 13. 그래프 오케스트레이션 (ADR-0012).
+# 21개 패키지가 딸려 온다 — langchain-core·langsmith와 그 의존성. httpx는 밀려나지 않았고
+# (0.28.1 유지) certifi만 CA 번들이 올라갔다. 다만 langsmith가 requests를 끌고 와서
+# 이 저장소의 HTTP 라이브러리가 셋이 된다(httpx·httpx2·requests). 우리 코드는 계속 httpx만 쓴다
+langgraph==1.3.5
+
 pytest==9.1.1
 pytest-asyncio==1.4.0

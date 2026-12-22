@@ -107,14 +107,13 @@ async def list_blocks(db: AsyncSession, trip_id: int) -> Sequence[Block]:
     return result.scalars().all()
 
 
-async def replace_blocks(
+async def _write_blocks(
     db: AsyncSession, trip_id: int, payload: Sequence[BlockCreate]
-) -> Sequence[Block]:
-    """여행의 일정 전체를 교체한다. 블록을 쓰는 쪽은 사람이 아니라 플래너이고,
-    플래너는 일정을 한 칸씩이 아니라 통째로 내놓는다. 겹침 같은 집합 불변식도
-    전량 쓰기에서 한 번에 판정된다.
+) -> None:
+    """검증 + 전량 교체. **commit하지 않는다** — 트랜잭션 경계는 호출자가 정한다.
 
-    trip_id는 이미 소유권을 통과한 값이다 — 인가는 router의 의존성 한 곳에만 있다.
+    `replace_blocks`(일정만 교체)와 `create_trip_with_blocks`(여행과 함께 생성)가 같은
+    검증과 같은 쓰기를 공유하기 위해 꺼낸 몸통이다. 둘의 차이는 커밋 시점뿐이다.
     """
     if len(payload) > MAX_BLOCKS_PER_TRIP:
         raise InvalidBlockPlan(
@@ -133,8 +132,51 @@ async def replace_blocks(
             for block in payload
         ]
     )
+
+
+async def replace_blocks(
+    db: AsyncSession, trip_id: int, payload: Sequence[BlockCreate]
+) -> Sequence[Block]:
+    """여행의 일정 전체를 교체한다. 블록을 쓰는 쪽은 사람이 아니라 플래너이고,
+    플래너는 일정을 한 칸씩이 아니라 통째로 내놓는다. 겹침 같은 집합 불변식도
+    전량 쓰기에서 한 번에 판정된다.
+
+    trip_id는 이미 소유권을 통과한 값이다 — 인가는 router의 의존성 한 곳에만 있다.
+    """
+    await _write_blocks(db, trip_id, payload)
     await db.commit()
 
     # 커밋 직후의 객체는 서버 기본값(created_at 등)이 아직 로드되지 않은 상태일 수 있고,
     # async에서 그걸 건드리면 MissingGreenlet으로 죽는다. 재조회하면 정렬도 공짜다
     return await list_blocks(db, trip_id)
+
+
+async def create_trip_with_blocks(
+    db: AsyncSession,
+    owner_id: int,
+    trip_payload: TripCreate,
+    blocks_payload: Sequence[BlockCreate],
+) -> tuple[Trip, Sequence[Block]]:
+    """여행과 일정을 **한 트랜잭션에** 만든다. 플래너(planning)가 쓰는 입구다.
+
+    `create_trip` + `replace_blocks`를 따로 부르면 안 되는 이유: 앞의 커밋이 끝난 뒤
+    블록 쓰기가 실패하면 **일정 없는 빈 여행이 DB에 남는다.** 사용자는 만든 적 없는
+    여행을 목록에서 보게 되고, 지우는 것도 사용자 몫이 된다.
+
+    `flush`는 커밋 없이 INSERT만 보내 `trip.id`를 받아 온다 — 블록의 FK에 그 값이
+    필요하기 때문이다. 둘 중 하나라도 실패하면 롤백해 아무것도 남기지 않는다.
+    """
+    trip = Trip(user_id=owner_id, **trip_payload.model_dump())
+    db.add(trip)
+    try:
+        await db.flush()
+        await _write_blocks(db, trip.id, blocks_payload)
+        await db.commit()
+    except Exception:
+        # 넓게 잡는 유일한 자리다. 검증 실패(InvalidBlockPlan)든 DB 제약 위반이든
+        # 해야 할 일이 "여행도 없던 일로 만든다"로 같다. 삼키지 않고 그대로 올린다
+        await db.rollback()
+        raise
+
+    await db.refresh(trip)
+    return trip, await list_blocks(db, trip.id)
